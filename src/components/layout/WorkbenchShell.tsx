@@ -37,7 +37,7 @@ export default function WorkbenchShell({ route, children }: { route: Route; chil
           <span className="brand-mark" aria-hidden="true">
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6"><rect x="7" y="7" width="10" height="10" rx="2" /><path d="M12 2v5M12 17v5M2 12h5M17 12h5" /></svg>
           </span>
-          <span className="brand-text"><b>WORKBENCH</b><small>hardware · esp32</small></span>
+          <span className="brand-text"><b>WORKBENCH</b><small>硬件工作台</small></span>
         </div>
         <ul>
           {NAV.map((n, i) => (
