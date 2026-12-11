@@ -1,0 +1,16 @@
+import { chromium } from 'playwright'
+const b = await chromium.launch({ channel: 'msedge' })
+const p = await b.newPage({ viewport: { width: 1680, height: 1000 } })
+const errs = []
+p.on('console', m => { if (m.type() === 'error') errs.push(m.text()) })
+p.on('pageerror', e => errs.push(String(e)))
+await p.goto('http://127.0.0.1:4412/', { waitUntil: 'networkidle' })
+await p.waitForTimeout(1800)
+console.log('title', await p.title())
+console.log('pins', await p.locator('[data-pin], .pin-pad, .pin').count())
+await p.screenshot({ path: 'artifacts/wb-home.png' })
+await p.setViewportSize({ width: 420, height: 860 })
+await p.waitForTimeout(700)
+await p.screenshot({ path: 'artifacts/wb-mobile.png' })
+console.log('errors', errs.length, errs.slice(0, 5))
+await b.close()
