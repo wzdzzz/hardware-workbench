@@ -1,14 +1,16 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { Maximize2, Minus, Plus } from 'lucide-react'
+import { Maximize2, Minus, Plus, X } from 'lucide-react'
 import type { BoardSpec } from '../../data/boards'
-import { deviceAddr, deviceLabel, devicePins, deviceSpec, endpointKey, type CanvasDevice, type CanvasDoc, type Endpoint } from '../../canvas/model'
-import { buildNets, railOf } from '../../canvas/nets'
+import { deviceAddr, deviceLabel, devicePins, deviceSpec, endpointKey, type CanvasDevice, type CanvasDoc, type Endpoint, type Wire } from '../../canvas/model'
+import { buildNets, deviceReach, railOf, type NetIndex } from '../../canvas/nets'
 import { canvasHints, expSlotHint, pinTip, portHints, summarizeHints, type PinHint } from '../../canvas/hints'
 import { portName } from '../../canvas/checks'
 import { expansionById, expansionPins, type ExpV } from '../../canvas/expansion'
-import { boardHeight, boardPinPoints, BW, deviceHeight, DP, DW, EXP_MARGIN, EXP_SLOT_OFFSET, expSlotPoint, HEAD, type Pt } from '../../canvas/layout'
+import { boardHeight, boardPinPoints, BW, deviceHeight, devicePinY, DW, EXP_MARGIN, EXP_SLOT_OFFSET, expSlotPoint, HEAD, snapY, type Pt } from '../../canvas/layout'
+import { orthoRoutes, roundedPath, type Channels, type RouteEnd, type XY } from '../../canvas/routing'
 import { cable, moveDevice } from '../../canvas/store'
 import { hex } from '../../data/peripherals'
+import { createStore, useStore } from '../../utils/store'
 import { toast } from '../ui'
 
 export type Selection = { kind: 'wire'; id: string } | { kind: 'device'; uid: string } | null
@@ -26,22 +28,39 @@ function parseKey(key: string): Endpoint {
   return { kind: 'device', uid: rest.slice(0, i), pin: rest.slice(i + 1) }
 }
 
-/** 线的类型：电源 / 地 / 总线 / 普通信号 */
-function wireKind(doc: CanvasDoc, e: Endpoint): string {
+/** 线的类型：3.3 V / 5 V / 地 / 总线的每根信号线 / 普通信号 */
+function wireKind(doc: CanvasDoc, index: NetIndex, e: Endpoint): string {
   if (e.kind !== 'device') return ''
   const dev = doc.devices.find(d => d.uid === e.uid)
   if (!dev) return ''
   const spec = deviceSpec(dev)
   if (spec.grounds.includes(e.pin)) return 'gnd'
-  if (spec.supply.some(s => s.pin === e.pin)) return 'pwr'
+  const supply = spec.supply.find(s => s.pin === e.pin)
+  // 电源线按实际接到的电源轨上色，没接到开发板时按模块要求
+  if (supply) {
+    const rails = index.netOf(e)?.rails ?? []
+    return rails.includes('5V') || (!rails.includes('3V3') && supply.rail === '5V') ? 'v5' : 'v3'
+  }
   const bus = spec.roles.find(r => r.id === e.pin)?.bus
-  return bus ? bus.split('.')[0] : 'sig'
+  return bus ? bus.replace('.', '-') : 'sig'
 }
+
+/** 普通信号线轮换的颜色数，见 styles.css 的 .cv-wire.c-N */
+const SIG_COLORS = 6
+
+const LEGEND = [['v3', '3.3V'], ['v5', '5V'], ['gnd', 'GND'], ['i2c-sda', 'SDA'], ['i2c-scl', 'SCL'], ['spi-mosi', 'MOSI'], ['spi-miso', 'MISO'], ['spi-sck', 'SCK'], ['sig', '信号']] as const
+
+/** 连线画法：直角折线 / 贝塞尔曲线（按浏览器记住） */
+export type WireStyle = 'ortho' | 'curve'
+const wireStyleStore = createStore<WireStyle>('ortho', 'hw.wireStyle')
 
 export type MenuTarget = { kind: 'device'; uid: string } | { kind: 'canvas' }
 
-export default function CanvasStage({ board, doc, badWires, focus, selection, onSelect, layoutNonce, onMenu, onSetV }: {
+export default function CanvasStage({ board, doc, badWires, focus, selection, onSelect, layoutNonce, onMenu, onSetV, spotlight, onSpotlight }: {
   board: BoardSpec
+  /** 高亮查看的设备：它、它的连线和所接排针保持原样，其它置灰 */
+  spotlight: string | null
+  onSpotlight: (uid: string | null) => void
   layoutNonce: number
   onMenu: (target: MenuTarget, clientX: number, clientY: number) => void
   onSetV: (v: ExpV) => void
@@ -83,30 +102,36 @@ export default function CanvasStage({ board, doc, badWires, focus, selection, on
     if (i < 0) return null
     const { x, y } = devPos(dev)
     const right = x + DW / 2 < 0
-    return { x: right ? x + DW : x, y: y + HEAD + i * DP + DP / 2, dir: right ? 1 : -1 }
+    return { x: right ? x + DW : x, y: y + devicePinY(i), dir: right ? 1 : -1 }
   }
 
+  const wireStyle = useStore(wireStyleStore)
+
+  /** 贝塞尔曲线段（不含起点的 M） */
   const curve = (a: Pt, b: { x: number; y: number; dir?: 1 | -1 }) => {
     const dx = Math.max(40, Math.abs(b.x - a.x) / 2)
     const bd = b.dir ?? (b.x > a.x ? -1 : 1)
-    return `M${a.x} ${a.y}C${a.x + a.dir * dx} ${a.y} ${b.x + bd * dx} ${b.y} ${b.x} ${b.y}`
+    return `C${a.x + a.dir * dx} ${a.y} ${b.x + bd * dx} ${b.y} ${b.x} ${b.y}`
   }
 
   // 接到三针组的线先沿行间的空隙引出到 G 外侧再拐弯，不压住同一行的其它针：S 走上方、V 走下方、G 本身在最外侧
   const LEAD = { S: -9, V: 9, G: 0 } as const
-  /** 端点引出后的拐点：返回经过的折线点（从端点往外）和曲线起点 */
-  const lead = (e: Endpoint, p: Pt): { via: string[]; pt: Pt } => {
-    if (e.kind !== 'exp' || e.slot === 'G') return { via: [], pt: p }
+  /** 端点引出后的拐点（从端点往外） */
+  const lead = (e: Endpoint, p: Pt): XY[] => {
+    if (e.kind !== 'exp' || e.slot === 'G') return []
     const y = p.y + LEAD[e.slot]
-    const pt = { x: p.x + p.dir * (EXP_SLOT_OFFSET.G - EXP_SLOT_OFFSET[e.slot] + 10), y, dir: p.dir }
-    return { via: [`${p.x} ${y}`, `${pt.x} ${pt.y}`], pt }
+    return [{ x: p.x, y }, { x: p.x + p.dir * (EXP_SLOT_OFFSET.G - EXP_SLOT_OFFSET[e.slot] + 10), y }]
   }
-  const wirePath = (ea: Endpoint, a: Pt, eb: Endpoint, b: Pt) => {
+  /** 引出段的末端：曲线从这里开始，直角布线也从这里进通道 */
+  const leadEnd = (e: Endpoint, p: Pt): RouteEnd => {
+    const last = lead(e, p).at(-1) ?? p
+    return { x: last.x, y: last.y, dir: p.dir, board: e.kind !== 'device' }
+  }
+  const line = (pts: XY[]) => pts.map(q => `L${q.x} ${q.y}`).join('')
+  const curvePath = (ea: Endpoint, a: Pt, eb: Endpoint, b: Pt) => {
     const la = lead(ea, a)
-    const lb = lead(eb, b)
-    const mid = curve(la.pt, lb.pt).replace(/^M[^C]*/, '')
-    const line = (pts: string[]) => pts.map(s => `L${s}`).join('')
-    return `M${a.x} ${a.y}${line(la.via)}${mid}${line([...lb.via].reverse().slice(1))}${lb.via.length ? `L${b.x} ${b.y}` : ''}`
+    const lb = lead(eb, b).reverse()
+    return `M${a.x} ${a.y}${line(la)}${curve(leadEnd(ea, a), leadEnd(eb, b))}${lb.length ? line([...lb.slice(1), b]) : ''}`
   }
 
   const fitView = (): View => {
@@ -157,14 +182,14 @@ export default function CanvasStage({ board, doc, badWires, focus, selection, on
     if (e.button !== 0) return
     const t = e.target as Element
     const ep = t.closest('[data-ep]')
-    const head = t.closest('[data-dev]')
+    const head = t.closest('[data-device]')
     const wire = t.closest('[data-wire]')
     svgRef.current!.setPointerCapture(e.pointerId)
     if (ep) {
       const p = toWorld(e.clientX, e.clientY)
       setDrag({ kind: 'wire', from: ep.getAttribute('data-ep')!, x: p.x, y: p.y })
     } else if (head) {
-      const uid = head.getAttribute('data-dev')!
+      const uid = head.getAttribute('data-device')!
       const dev = doc.devices.find(d => d.uid === uid)!
       const p = toWorld(e.clientX, e.clientY)
       setDrag({ kind: 'move', uid, dx: p.x - dev.x, dy: p.y - dev.y, x: dev.x, y: dev.y, moved: false })
@@ -185,7 +210,8 @@ export default function CanvasStage({ board, doc, badWires, focus, selection, on
       setView({ ...drag.view, x: drag.view.x - (e.clientX - drag.cx) * s, y: drag.view.y - (e.clientY - drag.cy) * s })
     } else {
       const p = toWorld(e.clientX, e.clientY)
-      if (drag.kind === 'move') setDrag({ ...drag, x: Math.round(p.x - drag.dx), y: Math.round(p.y - drag.dy), moved: true })
+      // 纵向吸附到排针网格，设备脚和排针同行时连线是水平的
+      if (drag.kind === 'move') setDrag({ ...drag, x: Math.round(p.x - drag.dx), y: snapY(board, p.y - drag.dy), moved: true })
       else {
         setDrag({ ...drag, x: p.x, y: p.y })
         // 指针被 SVG 捕获，排针收不到 pointerenter，这里手动判断经过了哪个排针
@@ -233,13 +259,48 @@ export default function CanvasStage({ board, doc, badWires, focus, selection, on
   const wiredSlots = useMemo(() => new Set(doc.wires.flatMap(w => [w.a, w.b]).filter(e => e.kind === 'exp').map(endpointKey)), [doc.wires])
   const used = useMemo(() => new Set(index.nets.flatMap(n => (n.endpoints.some(x => x.kind === 'device') ? n.endpoints.filter(x => x.kind === 'board').map(endpointKey) : []))), [index])
   const focusWires = new Set(focus?.wireIds ?? [])
+  const reach = useMemo(() => (spotlight ? deviceReach(board, doc, spotlight) : null), [spotlight, board, doc])
+  // 线另一头的设备（如 IO 扩展芯片）也算在高亮里
+  const litDevices = useMemo(() => new Set(reach ? [spotlight!, ...doc.wires.filter(w => reach.wireIds.has(w.id)).flatMap(w => [w.a, w.b]).flatMap(e => (e.kind === 'device' ? [e.uid] : []))] : []), [reach, spotlight, doc.wires])
+  const lit = (on: boolean) => (reach && on ? ' lit' : '')
+
+  // 走线通道：板子（装了扩展板时是三针组引出段之外）到该侧最近的设备之间
+  const ends = doc.wires.map(w => ({ w, a: pointOf(w.a), b: pointOf(w.b) }))
+  // 高亮的线最后画，压在置灰的线上面（直角布线里主干会重叠）
+  const drawOrder = reach ? [...ends].sort((x, y) => Number(reach.wireIds.has(x.w.id)) - Number(reach.wireIds.has(y.w.id))) : ends
+  let routes: Map<string, XY[]> | null = null
+  if (wireStyle === 'ortho') {
+    const inner = BW / 2 + (exp ? EXP_SLOT_OFFSET.G + 16 : 10)
+    const xs = doc.devices.map(devPos)
+    const leftEdge = Math.max(-Infinity, ...xs.filter(p => p.x + DW / 2 < 0).map(p => p.x + DW))
+    const rightEdge = Math.min(Infinity, ...xs.filter(p => p.x + DW / 2 >= 0).map(p => p.x))
+    const channels: Channels = {
+      left: { inner: -inner, outer: Math.min(leftEdge + 10, -inner - 40) },
+      right: { inner, outer: Math.max(rightEdge - 10, inner + 40) },
+    }
+    routes = orthoRoutes(ends.flatMap(({ w, a, b }) => (a && b ? [{ id: w.id, a: leadEnd(w.a, a), b: leadEnd(w.b, b), net: index.netOf(w.a)?.id }] : [])), channels, { top, bottom: top + H, half: BW / 2 })
+  }
+  const wirePath = (w: Wire, a: Pt, b: Pt) => {
+    const route = routes?.get(w.id)
+    return route ? roundedPath([a, ...lead(w.a, a), ...route, ...lead(w.b, b).reverse(), b]) : curvePath(w.a, a, w.b, b)
+  }
+  // 普通信号线按网络轮换颜色：同一网络同色，相邻接上的网络不同色
+  const sigColor = useMemo(() => {
+    const map = new Map<number, number>()
+    for (const w of doc.wires) {
+      if ((wireKind(doc, index, w.a) || wireKind(doc, index, w.b)) !== 'sig') continue
+      const id = index.netOf(w.a)!.id
+      if (!map.has(id)) map.set(id, map.size % SIG_COLORS)
+    }
+    return map
+  }, [doc, index])
   const fromPt = drag?.kind === 'wire' ? pointOf(parseKey(drag.from)) : null
 
   return (
     <div className="canvas-stage" ref={stageRef}>
       <svg
         ref={svgRef}
-        className={`canvas-svg ${drag?.kind === 'wire' ? 'wiring-mode' : ''}`}
+        className={`canvas-svg ${drag?.kind === 'wire' ? 'wiring-mode' : ''} ${reach ? 'spot' : ''}`}
         viewBox={`${view.x} ${view.y} ${view.w} ${view.h}`}
         onPointerDown={onPointerDown}
         onPointerMove={onPointerMove}
@@ -269,29 +330,14 @@ export default function CanvasStage({ board, doc, badWires, focus, selection, on
             })}
           </g>
         )}
-        <g className="cv-board">
-          <rect x={-BW / 2} y={top} width={BW} height={H} rx={12} />
-          <text className="cv-title" x={0} y={top + 26} textAnchor="middle">{board.name}</text>
-          {board.pins.map(p => {
-            const pt = boardPins.get(p.id)!
-            const key = endpointKey({ kind: 'board', pinId: p.id })
-            return (
-              <g key={p.id} className={`cv-bpin ${used.has(key) ? 'used' : ''}`}>
-                <text x={pt.x - pt.dir * 14} y={pt.y + 4} textAnchor={pt.dir < 0 ? 'start' : 'end'}>{p.label}</text>
-              </g>
-            )
-          })}
-        </g>
-
-        {/* 连线 */}
+        {/* 连线画在板卡下面：跨到另一排的线从板子底下穿过，不压住排针标签 */}
         <g className="cv-wires">
-          {doc.wires.map(w => {
-            const a = pointOf(w.a)
-            const b = pointOf(w.b)
+          {drawOrder.map(({ w, a, b }) => {
             if (!a || !b) return null
-            const kind = wireKind(doc, w.a) || wireKind(doc, w.b)
-            const cls = `cv-wire k-${kind} ${badWires.has(w.id) ? 'bad' : ''} ${selection?.kind === 'wire' && selection.id === w.id ? 'selected' : ''} ${focusWires.has(w.id) ? 'focus' : ''}`
-            const d = wirePath(w.a, a, w.b, b)
+            const kind = wireKind(doc, index, w.a) || wireKind(doc, index, w.b)
+            const color = kind === 'sig' ? ` c-${sigColor.get(index.netOf(w.a)!.id)}` : ''
+            const cls = `cv-wire k-${kind}${color}${lit(!!reach?.wireIds.has(w.id))} ${badWires.has(w.id) ? 'bad' : ''} ${selection?.kind === 'wire' && selection.id === w.id ? 'selected' : ''} ${focusWires.has(w.id) ? 'focus' : ''}`
+            const d = wirePath(w, a, b)
             return (
               <g key={w.id} className={cls} data-wire={w.id}>
                 <path className="hit" d={d} />
@@ -299,7 +345,21 @@ export default function CanvasStage({ board, doc, badWires, focus, selection, on
               </g>
             )
           })}
-          {fromPt && drag?.kind === 'wire' && <path className="cv-wire drafting" d={curve(fromPt, { x: drag.x, y: drag.y })} />}
+          {fromPt && drag?.kind === 'wire' && <path className="cv-wire drafting" d={`M${fromPt.x} ${fromPt.y}${curve(fromPt, { x: drag.x, y: drag.y })}`} />}
+        </g>
+
+        <g className="cv-board">
+          <rect x={-BW / 2} y={top} width={BW} height={H} rx={12} />
+          <text className="cv-title" x={0} y={top + 26} textAnchor="middle">{board.name}</text>
+          {board.pins.map(p => {
+            const pt = boardPins.get(p.id)!
+            const key = endpointKey({ kind: 'board', pinId: p.id })
+            return (
+              <g key={p.id} className={`cv-bpin ${used.has(key) ? 'used' : ''}${lit(!!reach?.ends.has(key))}`}>
+                <text x={pt.x - pt.dir * 14} y={pt.y + 4} textAnchor={pt.dir < 0 ? 'start' : 'end'}>{p.label}</text>
+              </g>
+            )
+          })}
         </g>
 
         {/* 排针圆点画在连线之上，已接线的排针也能拖线 / 接线 */}
@@ -308,7 +368,7 @@ export default function CanvasStage({ board, doc, badWires, focus, selection, on
             const pt = boardPins.get(p.id)!
             const rail = railOf(p)
             return (
-              <g key={p.id} className={`cv-bpin ${rail ? `rail-${rail}` : ''} ${dragHints?.get(p.id) ? `tier-${dragHints.get(p.id)!.tier}` : ''} ${over === endpointKey({ kind: 'board', pinId: p.id }) ? 'over' : ''}`}>
+              <g key={p.id} className={`cv-bpin${lit(!!reach?.ends.has(endpointKey({ kind: 'board', pinId: p.id })))} ${rail ? `rail-${rail}` : ''} ${dragHints?.get(p.id) ? `tier-${dragHints.get(p.id)!.tier}` : ''} ${over === endpointKey({ kind: 'board', pinId: p.id }) ? 'over' : ''}`}>
                 <circle data-ep={endpointKey({ kind: 'board', pinId: p.id })} cx={pt.x} cy={pt.y} r={6.5}><title>{p.gpio !== undefined ? `GPIO${p.gpio}` : p.label}</title></circle>
               </g>
             )
@@ -322,7 +382,7 @@ export default function CanvasStage({ board, doc, badWires, focus, selection, on
               const key = endpointKey({ kind: 'exp', pinId: p.id, slot })
               const h = dragHints && expSlotHint(board, doc, dragHints, p.id, slot)
               return (
-                <g key={key} className={`cv-xpin slot-${slot} ${wiredSlots.has(key) ? 'used' : ''} ${h ? `tier-${h.tier}` : ''} ${over === key ? 'over' : ''}`}>
+                <g key={key} className={`cv-xpin slot-${slot}${lit(!!reach?.ends.has(key))} ${wiredSlots.has(key) ? 'used' : ''} ${h ? `tier-${h.tier}` : ''} ${over === key ? 'over' : ''}`}>
                   <circle data-ep={key} cx={pt.x} cy={pt.y} r={5.5}><title>{`GPIO${p.gpio} · ${slot === 'S' ? '信号' : slot === 'V' ? `电源 ${doc.expansion!.v}` : '地'}${wiredSlots.has(key) ? ' · 已接线' : ''}`}</title></circle>
                 </g>
               )
@@ -339,7 +399,7 @@ export default function CanvasStage({ board, doc, badWires, focus, selection, on
           const h = deviceHeight(dev)
           const sel = selection?.kind === 'device' && selection.uid === dev.uid
           return (
-            <g key={dev.uid} data-device={dev.uid} className={`cv-device ${sel ? 'selected' : ''} ${focus?.uid === dev.uid ? 'focus' : ''} ${dev.custom ? 'custom' : ''}`}>
+            <g key={dev.uid} data-device={dev.uid} className={`cv-device${lit(litDevices.has(dev.uid))} ${sel ? 'selected' : ''} ${focus?.uid === dev.uid ? 'focus' : ''} ${dev.custom ? 'custom' : ''}`}>
               <rect x={x} y={y} width={DW} height={h} rx={9} />
               <g data-dev={dev.uid} className="cv-head">
                 <rect x={x} y={y} width={DW} height={HEAD} rx={9} />
@@ -347,7 +407,7 @@ export default function CanvasStage({ board, doc, badWires, focus, selection, on
                 {deviceAddr(dev) !== undefined && <text className="cv-addr" x={x + DW - 10} y={y + 20} textAnchor="end">{hex(deviceAddr(dev)!)}</text>}
               </g>
               {pins.map((p, i) => {
-                const py = y + HEAD + i * DP + DP / 2
+                const py = y + devicePinY(i)
                 const px = right ? x + DW : x
                 const key = endpointKey({ kind: 'device', uid: dev.uid, pin: p.pin })
                 const tier = p.kind === 'port' && dragPorts?.get(key)?.tier
@@ -367,7 +427,11 @@ export default function CanvasStage({ board, doc, badWires, focus, selection, on
           )
         })}
       </svg>
-      <div className="board-tools" role="group" aria-label="画布缩放">
+      <div className="board-tools" role="group" aria-label="画布缩放与连线画法">
+        {(['ortho', 'curve'] as const).map(st => (
+          <button key={st} className={`txt ${wireStyle === st ? 'active' : ''}`} aria-pressed={wireStyle === st} onClick={() => wireStyleStore.set(st)}>{st === 'ortho' ? '直角' : '曲线'}</button>
+        ))}
+        <i className="sep" aria-hidden="true" />
         <button onClick={() => zoom(1 / 1.25)} aria-label="放大"><Plus size={14} /></button>
         <button onClick={() => zoom(1.25)} aria-label="缩小"><Minus size={14} /></button>
         <button onClick={() => setView(fitView())} aria-label="适应画布" title="适应画布（双击空白处）"><Maximize2 size={13} /></button>
@@ -381,6 +445,20 @@ export default function CanvasStage({ board, doc, badWires, focus, selection, on
         </div>
       )}
       {hover && <PinTipCard board={board} doc={doc} devKey={hover.key} overKey={over} hints={dragHints} ports={dragPorts} x={hover.x} y={hover.y} stage={stageRef.current} />}
+      {reach && (() => {
+        const dev = doc.devices.find(d => d.uid === spotlight)
+        return dev && (
+          <div className={`spot-bar ${exp ? 'with-exp' : ''}`} role="status">
+            高亮：<b>{deviceLabel(doc, dev)}</b><span className="muted">{reach.wireIds.size} 根线</span>
+            <button className="icon-btn xs" onClick={() => onSpotlight(null)} aria-label="退出高亮" title="退出高亮（Esc）"><X size={12} /></button>
+          </div>
+        )
+      })()}
+      {doc.wires.length > 0 && (
+        <ul className="wire-legend" aria-label="连线颜色">
+          {LEGEND.map(([k, label]) => <li key={k} className={`k-${k}`}><i />{label}</li>)}
+        </ul>
+      )}
       {!doc.devices.length && <div className="canvas-empty">从左侧添加设备，然后从引脚圆点拖线到另一个引脚；或添加后点“自动连线”。</div>}
     </div>
   )

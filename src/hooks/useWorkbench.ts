@@ -7,13 +7,14 @@ export type LabTool = 'battery' | 'adc' | 'pwm' | 'resistor'
 
 export interface Route { module: Module; tool: LabTool }
 
-const MODULES: Module[] = ['atlas', 'lab', 'scope', 'wiring']
+const MODULES: Module[] = ['wiring', 'atlas', 'lab', 'scope']
 const TOOLS: LabTool[] = ['battery', 'adc', 'pwm', 'resistor']
 
 export function parseHash(hash: string): Route {
   const [m, t] = hash.replace(/^#\/?/, '').split('/')
   return {
-    module: MODULES.includes(m as Module) ? (m as Module) : 'atlas',
+    // 没有指定模块时进接线画布
+    module: MODULES.includes(m as Module) ? (m as Module) : 'wiring',
     tool: TOOLS.includes(t as LabTool) ? (t as LabTool) : 'battery',
   }
 }

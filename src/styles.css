@@ -81,7 +81,14 @@ code { font-family: var(--mono); color: var(--copper-hi); font-size: .95em; }
 .sidenav a.active { background: var(--copper-bg); border-color: var(--line); color: var(--copper-hi); }
 .sidenav a.active small { color: rgba(229, 184, 135, .6); }
 .sidenav a .kbd { opacity: .6; }
-.sidenav-foot { margin-top: auto; padding: 14px 16px; border-top: 1px solid var(--line-soft); color: var(--faint); font-size: 11px; line-height: 1.6; }
+.sidenav-foot { margin-top: auto; padding: 14px 16px; border-top: 1px solid var(--line-soft); color: var(--faint); font-size: 11px; line-height: 1.6; display: flex; align-items: flex-end; gap: 8px; }
+.sidenav-foot p { flex: 1; margin: 0; }
+.nav-toggle { flex: none; }
+/* 侧边栏收起：和窄屏一样只留图标 */
+.app.nav-collapsed { --nav-w: 64px; }
+.app.nav-collapsed .brand-text, .app.nav-collapsed .sidenav a span, .app.nav-collapsed .sidenav a .kbd, .app.nav-collapsed .sidenav-foot p { display: none; }
+.app.nav-collapsed .sidenav a { justify-content: center; }
+.app.nav-collapsed .sidenav-foot { justify-content: center; padding: 12px 0; }
 
 .topbar { grid-column: 2 / -1; display: flex; align-items: center; gap: 12px; padding: 0 16px; border-bottom: 1px solid var(--line-soft); background: rgba(11, 18, 16, .55); backdrop-filter: blur(10px); min-width: 0; }
 .board-select { display: flex; align-items: center; gap: 8px; padding: 0 10px; height: 34px; border: 1px solid var(--line); border-radius: 9px; background: var(--panel); color: var(--copper); }
@@ -247,6 +254,9 @@ input[type="text"], input:not([type]), input[type="number"] { outline: none; }
 .board-tools button { display: grid; place-items: center; width: 26px; height: 26px; border-radius: 6px; color: var(--muted); }
 .board-tools button:hover { color: var(--copper-hi); background: var(--copper-bg); }
 .board-tools span { min-width: 40px; text-align: center; font-size: 11px; color: var(--muted); }
+.board-tools button.txt { width: auto; padding: 0 8px; font-size: 11px; }
+.board-tools button.active { color: var(--copper-hi); background: var(--copper-bg); }
+.board-tools .sep { width: 1px; height: 16px; margin: 0 2px; background: var(--line-soft); }
 .board-readout { position: absolute; left: 12px; bottom: 8px; right: 12px; display: flex; gap: 12px; align-items: center; font-size: 11px; color: var(--faint); pointer-events: none; white-space: nowrap; overflow: hidden; }
 .board-readout b { color: var(--copper-hi); }
 .board-readout span:last-child { overflow: hidden; text-overflow: ellipsis; }
@@ -508,7 +518,9 @@ input[type="range"] { width: 100%; height: 18px; margin: 0; background: transpar
 .canvas-svg.wiring-mode { cursor: crosshair; }
 .canvas-empty { position: absolute; left: 50%; bottom: 18px; transform: translateX(-50%); padding: 8px 14px; border-radius: 9px; background: rgba(11, 18, 16, .85); border: 1px solid var(--line-soft); color: var(--muted); font-size: 12px; pointer-events: none; white-space: nowrap; }
 
-.cv-board > rect { fill: #10261f; stroke: #2a5444; stroke-width: 1.4; }
+.cv-board > rect { fill: #10261f; fill-opacity: .86; stroke: #2a5444; stroke-width: 1.4; transition: fill-opacity .18s; }
+/* 高亮查看时板子更透明，从板子背后穿过的高亮连线看得清 */
+.canvas-svg.spot .cv-board > rect { fill-opacity: .4; }
 .cv-title { font-family: var(--mono); font-size: 13px; fill: var(--copper-hi); letter-spacing: 1px; font-weight: 600; }
 .cv-bpin text { font-family: var(--mono); font-size: 11px; fill: #9db3a8; pointer-events: none; }
 .cv-bpin circle { fill: #c9a05f; stroke: #0b1210; stroke-width: 2; cursor: crosshair; }
@@ -520,7 +532,7 @@ input[type="range"] { width: 100%; height: 18px; margin: 0; background: transpar
 .cv-device > rect { fill: rgba(20, 34, 29, .95); stroke: var(--line); stroke-width: 1.2; }
 .cv-device.custom > rect { stroke-dasharray: 5 3; }
 .cv-device.selected > rect, .cv-device.focus > rect { stroke: var(--copper-hi); stroke-width: 2; filter: drop-shadow(0 0 8px rgba(229, 184, 135, .35)); }
-.cv-head { cursor: move; }
+.cv-device { cursor: move; }
 .cv-head rect { fill: rgba(212, 163, 115, .12); }
 .cv-head text { font-size: 12.5px; font-weight: 600; fill: var(--copper-hi); pointer-events: none; }
 .cv-dpin text { font-family: var(--mono); font-size: 11px; fill: #c8d3cd; pointer-events: none; }
@@ -533,16 +545,43 @@ input[type="range"] { width: 100%; height: 18px; margin: 0; background: transpar
 .cv-dpin.tier-avoid circle { fill: #3a2626; stroke: var(--danger); opacity: .7; }
 .cv-dpin.over circle { stroke: #fff; stroke-width: 2.5; }
 
-.cv-wire .line { fill: none; stroke-width: 2.4; stroke: var(--copper-hi); stroke-linecap: round; }
+/* 连线颜色：电源 / 地 / 总线每根信号各一色，普通信号按网络轮换 c-0…c-5 */
+:where(.cv-wire, .wire-legend li) { --wire: var(--copper-hi); }
+.k-v3 { --wire: var(--power); }
+.k-v5 { --wire: #EF4444; }
+.k-gnd { --wire: var(--ground); }
+.k-i2c-sda { --wire: #A78BFA; }
+.k-i2c-scl { --wire: #E879F9; }
+.k-spi-mosi { --wire: #38BDF8; }
+.k-spi-miso { --wire: #2DD4BF; }
+.k-spi-sck { --wire: #818CF8; }
+.cv-wire.c-0 { --wire: var(--copper-hi); }
+.cv-wire.c-1 { --wire: #FDE047; }
+.cv-wire.c-2 { --wire: #A3E635; }
+.cv-wire.c-3 { --wire: #F9A8D4; }
+.cv-wire.c-4 { --wire: #4ADE80; }
+.cv-wire.c-5 { --wire: #F1F5F9; }
+.cv-wire .line { fill: none; stroke-width: 2.4; stroke: var(--wire); stroke-linecap: round; stroke-linejoin: round; }
 .cv-wire .hit { fill: none; stroke: transparent; stroke-width: 12; cursor: pointer; }
-.cv-wire.k-pwr .line { stroke: var(--power); }
-.cv-wire.k-gnd .line { stroke: var(--ground); }
-.cv-wire.k-i2c .line { stroke: var(--comm); }
-.cv-wire.k-spi .line { stroke: var(--analog); }
 .cv-wire.bad .line { stroke: var(--danger); stroke-dasharray: 7 4; }
-.cv-wire.selected .line, .cv-wire.focus .line { stroke-width: 4; filter: drop-shadow(0 0 5px currentColor); }
+.cv-wire.selected .line, .cv-wire.focus .line { stroke-width: 4; filter: drop-shadow(0 0 5px var(--wire)); }
 .cv-wire:hover .line { stroke-width: 3.4; }
 .canvas-svg.wiring-mode .cv-wire { pointer-events: none; }
+/* 高亮查看：选中的设备、它的连线和所接排针保持原样，其它置灰 */
+.cv-wire, .cv-device, .cv-bpin, .cv-xpin { transition: opacity .18s; }
+.canvas-svg.spot .cv-wire:not(.lit), .canvas-svg.spot .cv-device:not(.lit), .canvas-svg.spot .cv-bpins .cv-bpin:not(.lit), .canvas-svg.spot .cv-xpin:not(.lit) { opacity: .12; }
+.canvas-svg.spot .cv-board .cv-bpin:not(.lit) text { opacity: .3; }
+.canvas-svg.spot .cv-wire.lit .line { stroke-width: 3.2; filter: drop-shadow(0 0 4px var(--wire)); }
+.canvas-svg.spot .cv-board .cv-bpin.lit text { fill: var(--copper-hi); font-weight: 700; }
+.canvas-svg.spot .cv-bpins .cv-bpin.lit circle, .canvas-svg.spot .cv-xpin.lit circle { stroke: #fff; stroke-width: 2.5; }
+.canvas-svg.spot .cv-device.lit > rect { stroke: var(--copper-hi); stroke-width: 2; }
+.spot-bar { position: absolute; left: 12px; top: 10px; display: flex; align-items: center; gap: 8px; padding: 5px 6px 5px 12px; border-radius: 9px; border: 1px solid var(--line); background: rgba(11, 18, 16, .9); font-size: 12px; color: var(--muted); white-space: nowrap; }
+.spot-bar.with-exp { top: 48px; }
+.spot-bar b { color: var(--copper-hi); font-weight: 600; }
+.wire-legend { position: absolute; left: 12px; bottom: 12px; display: flex; flex-wrap: wrap; gap: 4px 12px; max-width: calc(100% - 24px); margin: 0; padding: 6px 10px; list-style: none; border-radius: 9px; border: 1px solid var(--line-soft); background: rgba(11, 18, 16, .8); font-family: var(--mono); font-size: 11px; color: var(--muted); pointer-events: none; }
+.wire-legend li { display: flex; align-items: center; gap: 5px; }
+.wire-legend i { width: 14px; height: 3px; border-radius: 2px; background: var(--wire); }
+.wire-legend li.k-sig i { background: linear-gradient(90deg, var(--copper-hi) 0 33%, #FDE047 33% 66%, #A3E635 66%); }
 .cv-wire.drafting { fill: none; stroke: var(--copper-hi); stroke-width: 2; stroke-dasharray: 5 4; pointer-events: none; }
 
 .cv-bpin.tier-recommended circle { fill: var(--ok); stroke: rgba(74, 222, 128, .35); stroke-width: 5; }

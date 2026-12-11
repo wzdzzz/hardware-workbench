@@ -17,6 +17,16 @@ const pass = (name, data = '') => console.log(`PASS ${name}`, data)
 
 await page.goto(url, { waitUntil: 'networkidle' })
 await page.evaluate(() => localStorage.clear())  // 每次从干净状态开始
+await page.reload({ waitUntil: 'networkidle' })
+assert.equal(await page.getByRole('tab', { name: '接线画布' }).getAttribute('aria-selected'), 'true')
+assert.ok(await page.locator('.canvas-svg').isVisible())
+await page.getByRole('button', { name: '收起侧边栏' }).click()
+assert.equal(await page.locator('.app.nav-collapsed').count(), 1)
+assert.ok(!(await page.locator('.sidenav a b').first().isVisible()))
+await page.screenshot({ path: shot('home-collapsed') })
+await page.getByRole('button', { name: '展开侧边栏' }).click()
+assert.equal(await page.locator('.app.nav-collapsed').count(), 0)
+pass('首页：进来就是接线画布；侧边栏可收起 / 展开')
 await page.goto(`${url}#/atlas`, { waitUntil: 'networkidle' })
 
 // ---- 图谱 ----
@@ -63,7 +73,7 @@ assert.equal(await page.locator('.insp-hero h3').textContent(), 'GPIO21')
 pass('Ctrl+K 搜 "sda devkit" 跳到 DevKit GPIO21')
 
 // ---- 电路实验室 ----
-await page.keyboard.press('2')
+await page.keyboard.press('3')
 await page.waitForURL(/#\/lab\/battery/)
 const life = await page.locator('.big-result strong').textContent()
 assert.ok(life && life !== '∞')
@@ -120,6 +130,7 @@ await page.getByRole('button', { name: '停止模拟' }).click()
 
 // ---- 外设接线 ----
 await page.locator('.sidenav a[href="#/wiring"]').click()
+await page.getByRole('tab', { name: '单个外设' }).click()
 await page.getByRole('button', { name: /TP4056/ }).click()
 const code = await page.locator('.code-panel .code').textContent()
 // 暂存栏依次是 GPIO39、GPIO34（都有 ADC1），应取第一个
@@ -260,6 +271,20 @@ assert.ok(await page.locator('.canvas-menu').getByRole('menuitem', { name: '全�
 await page.keyboard.press('Escape')
 assert.equal(await page.locator('.canvas-menu').count(), 0)
 pass('画布：右键菜单单设备自动连线 / 断开，空白处全局菜单，Esc 关闭')
+
+// 高亮查看：右键设备 → 高亮查看，其它置灰；Esc 退出
+await page.locator('[data-dev="d1"]').click({ button: 'right' })
+await page.locator('.canvas-menu').getByRole('menuitem', { name: '高亮查看' }).click()
+assert.equal(await page.locator('.canvas-svg.spot').count(), 1)
+const litWires = await page.locator('.cv-wire.lit').count()
+assert.ok(litWires > 0 && litWires < await page.locator('.cv-wire').count())
+assert.ok(await page.locator('.cv-bpins .cv-bpin.lit').count() > 0)
+assert.equal(await page.locator('[data-device="d1"].lit').count(), 1)
+assert.ok(await page.locator('.spot-bar').isVisible())
+await page.screenshot({ path: shot('canvas-spotlight') })
+await page.keyboard.press('Escape')
+assert.equal(await page.locator('.canvas-svg.spot').count(), 0)
+pass('画布：右键高亮查看单个设备，其它置灰，Esc 退出', `${litWires} 根线`)
 
 // 扩展板：装上、一根排线、切换 V 电压、3.3V 器件接 5V 组报错、移除
 await page.getByRole('button', { name: '选择扩展板 ESP32 30P 扩展板（DC 供电）' }).click()

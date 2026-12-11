@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { Eraser, FileDown, FileUp, LayoutGrid, MoveHorizontal, Puzzle, Trash2, Unplug, Wand2 } from 'lucide-react'
+import { Eraser, FileDown, FileUp, LayoutGrid, MoveHorizontal, Puzzle, ScanEye, Trash2, Unplug, Wand2 } from 'lucide-react'
 import { boardById, BOARDS } from '../../data/boards'
 import { autoWire } from '../../canvas/autowire'
 import { checkCanvas, type CanvasIssue } from '../../canvas/checks'
@@ -39,6 +39,13 @@ export default function CanvasView() {
   useEffect(() => { if (targetGone(menuState)) setMenu(null) })
   // 换板时直接丢弃菜单，切回原板也不会再冒出来
   useEffect(() => { setMenu(m => (m && m.boardId !== boardId ? null : m)) }, [boardId])
+
+  // 高亮查看同样记住板卡；设备被删掉后自动结束
+  const [spotState, setSpot] = useState<{ boardId: string; uid: string } | null>(null)
+  const spotlight = spotState?.boardId === boardId && doc.devices.some(d => d.uid === spotState.uid) ? spotState.uid : null
+  const toggleSpot = (uid: string | null) => setSpot(uid && uid !== spotlight ? { boardId, uid } : null)
+  // 菜单开着时 Esc 只关菜单
+  useHotkey(e => e.key === 'Escape' && !!spotlight && !menu, () => setSpot(null))
 
   const issues = useMemo(() => checkCanvas(board, doc), [board, doc])
   const badWires = useMemo(() => new Set(issues.filter(i => i.level === 'danger').flatMap(i => i.wireIds ?? [])), [issues])
@@ -87,7 +94,8 @@ export default function CanvasView() {
 
   const menuItems = (t: MenuTarget): MenuItem[] => t.kind === 'device'
     ? [
-      { label: '自动连线（此设备）', icon: <Wand2 size={13} />, onClick: () => updateCanvas(boardId, d => autoWire(board, d, pinned, new Set([t.uid]))) },
+      { label: spotlight === t.uid ? '退出高亮' : '高亮查看', icon: <ScanEye size={13} />, onClick: () => toggleSpot(t.uid) },
+      { label: '自动连线（此设备）', divider: true, icon: <Wand2 size={13} />, onClick: () => updateCanvas(boardId, d => autoWire(board, d, pinned, new Set([t.uid]))) },
       { label: '断开所有连线', icon: <Unplug size={13} />, onClick: () => updateCanvas(boardId, d => disconnectDevice(d, t.uid)) },
       { label: '移到合适的一侧', icon: <MoveHorizontal size={13} />, onClick: () => { updateCanvas(boardId, d => placeDevice(board, d, t.uid)); setLayoutNonce(n => n + 1) } },
       { label: '删除', icon: <Trash2 size={13} />, danger: true, divider: true, onClick: () => { deleteDevice(boardId, t.uid); setSelection(null) } },
@@ -135,7 +143,7 @@ export default function CanvasView() {
         </span>}
         bodyClass="flush"
       >
-        <CanvasStage board={board} doc={doc} layoutNonce={layoutNonce} onSetV={setV} onMenu={(target, x, y) => setMenu({ boardId, target, x, y })} badWires={badWires} focus={focus} selection={selection} onSelect={s => { setSelection(s); setFocus(null) }} />
+        <CanvasStage board={board} doc={doc} spotlight={spotlight} onSpotlight={toggleSpot} layoutNonce={layoutNonce} onSetV={setV} onMenu={(target, x, y) => setMenu({ boardId, target, x, y })} badWires={badWires} focus={focus} selection={selection} onSelect={s => { setSelection(s); setFocus(null) }} />
       </Panel>
 
       <CanvasSidebar

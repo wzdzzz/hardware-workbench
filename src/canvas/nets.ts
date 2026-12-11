@@ -1,6 +1,6 @@
 import type { BoardSpec, PinDefinition } from '../data/boards'
 import { expLink } from './expansion'
-import { deviceSpec, endpointKey, type CanvasDoc, type Endpoint } from './model'
+import { devicePins, deviceSpec, endpointKey, type CanvasDoc, type Endpoint } from './model'
 
 export type RailName = '3V3' | '5V' | 'GND'
 
@@ -88,4 +88,19 @@ export const isAnchored = (net: Net | undefined): net is Net => !!net && (net.gp
 export function signalGpio(index: NetIndex, uid: string, roleId: string): number | null {
   const net = index.netOf({ kind: 'device', uid, pin: roleId })
   return net && net.gpios.length === 1 && !net.rails.length ? net.gpios[0] : null
+}
+
+/** 高亮查看一个设备：直接接在它身上的线，以及它各脚所在网络里的开发板排针 / 扩展板三针组（endpointKey） */
+export function deviceReach(board: BoardSpec, doc: CanvasDoc, uid: string): { wireIds: Set<string>; ends: Set<string> } {
+  const touches = (e: Endpoint) => e.kind === 'device' && e.uid === uid
+  const wireIds = new Set(doc.wires.filter(w => touches(w.a) || touches(w.b)).map(w => w.id))
+  const ends = new Set<string>()
+  const dev = doc.devices.find(d => d.uid === uid)
+  if (dev) {
+    const index = buildNets(board, doc)
+    for (const p of devicePins(deviceSpec(dev))) {
+      for (const e of index.netOf({ kind: 'device', uid, pin: p.pin })?.endpoints ?? []) if (e.kind !== 'device') ends.add(endpointKey(e))
+    }
+  }
+  return { wireIds, ends }
 }

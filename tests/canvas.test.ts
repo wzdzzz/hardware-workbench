@@ -358,3 +358,70 @@ test('placeDevice 只移动该设备，且不与同侧设备重叠', () => {
     assert.ok(!(other.x > 0 && overlap), `与 ${other.uid} 重叠`)
   }
 })
+
+// ---------- 整理布局：对齐到排针网格 ----------
+import { boardPinPoints, devicePinY, snapY } from '../src/canvas/layout'
+import { devicePins, deviceSpec } from '../src/canvas/model'
+
+/** 设备脚与所接同侧排针在同一水平线上的连线数 */
+function alignedWires(board: typeof devkit, doc: ReturnType<typeof arrange>) {
+  const pts = boardPinPoints(board)
+  let n = 0
+  for (const w of doc.wires) {
+    for (const [d, o] of [[w.a, w.b], [w.b, w.a]]) {
+      if (d.kind !== 'device' || (o.kind !== 'board' && o.kind !== 'exp')) continue
+      const dev = doc.devices.find(x => x.uid === d.uid)!
+      const i = devicePins(deviceSpec(dev)).findIndex(p => p.pin === d.pin)
+      if (dev.y + devicePinY(i) === pts.get(o.pinId)!.y) n++
+    }
+  }
+  return n
+}
+
+test('整理布局：设备都落在排针网格上', () => {
+  for (const board of BOARDS) {
+    const doc = autoWire(board, makeDoc(board.id, [['o', 'ssd1306'], ['r', 'relay'], ['z', 'buzzer'], ['b', 'bme280']], []), [])
+    for (const d of arrange(board, doc).devices) assert.equal(snapY(board, d.y), d.y, `${board.id} ${d.uid} 不在网格上`)
+  }
+})
+
+test('整理布局：被挤下去的设备在剩下的位置里重新对齐', () => {
+  // 蜂鸣器占了继电器的理想位置，继电器挤下去后改用 VIN 那根线对齐
+  const doc = autoWire(devkit, makeDoc(devkit.id, [['o', 'ssd1306'], ['r', 'relay'], ['z', 'buzzer'], ['b', 'bme280']], []), [])
+  const out = arrange(devkit, doc)
+  assert.ok(alignedWires(devkit, out) >= out.devices.length, `对齐的连线太少：${alignedWires(devkit, out)}`)
+})
+
+test('整理布局：单个设备的信号脚与所接排针同一高度', () => {
+  const doc = autoWire(devkit, makeDoc(devkit.id, [['r', 'relay']], []), [])
+  const out = arrange(devkit, doc)
+  const r = out.devices[0]
+  const gpio = signalGpio(buildNets(devkit, out), 'r', 'in')!
+  const pin = devkit.pins.find(p => p.gpio === gpio)!
+  const i = devicePins(deviceSpec(r)).findIndex(p => p.pin === 'in')
+  assert.equal(r.y + devicePinY(i), boardPinPoints(devkit).get(pin.id)!.y)
+})
+
+test('placeDevice 结果也在网格上', () => {
+  let doc = autoWire(devkit, makeDoc(devkit.id, [['o', 'ssd1306'], ['m', 'mpu6050']], []), [])
+  doc.devices = doc.devices.map(d => (d.uid === 'm' ? { ...d, x: -900, y: 517 } : d))
+  const m = placeDevice(devkit, doc, 'm').devices.find(d => d.uid === 'm')!
+  assert.equal(snapY(devkit, m.y), m.y)
+})
+
+// ---------- 高亮查看 ----------
+import { deviceReach } from '../src/canvas/nets'
+
+test('deviceReach：只含直接接在设备上的线，以及这些网络里的排针', () => {
+  const doc = autoWire(devkit, makeDoc(devkit.id, [['o', 'ssd1306'], ['b', 'bme280'], ['r', 'relay']], []), [])
+  const reach = deviceReach(devkit, doc, 'o')
+  const touches = (id: string) => { const w = doc.wires.find(x => x.id === id)!; return [w.a, w.b].some(e => e.kind === 'device' && e.uid === 'o') }
+  assert.ok(reach.wireIds.size > 0)
+  assert.ok([...reach.wireIds].every(touches))
+  assert.equal(reach.wireIds.size, doc.wires.filter(w => touches(w.id)).length)
+  // OLED 的 SDA/SCL 排针在内，继电器的信号排针不在
+  const pinKey = (gpio: number) => `b:${devkit.pins.find(p => p.gpio === gpio)!.id}`
+  assert.ok(reach.ends.has(pinKey(21)) && reach.ends.has(pinKey(22)))
+  assert.ok(!reach.ends.has(pinKey(signalGpio(buildNets(devkit, doc), 'r', 'in')!)))
+  assert.ok([...reach.ends].every(k => !k.startsWith('d:')))
+})
